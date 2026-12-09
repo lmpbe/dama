@@ -11,7 +11,7 @@ G313 = Finale 3 dame 1 pedina/3dame
 Hvarie.htm = Posizioni teoriche
 Capire.htm = Capire il finale
 
-A0.gif = Diagramma numerato
-A,B,... .gif = i vari diagrammi relativi ai files .HTM
+A0.svg = Diagramma numerato
+A,B,... .svg = i vari diagrammi relativi ai files .HTM
 
 Ultima revisione:  16.53 14/12/02
