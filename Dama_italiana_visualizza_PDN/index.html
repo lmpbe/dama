@@ -120,6 +120,7 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
+  #pdn-display:focus { outline:none; border-color:var(--accent); }
   #pdn-display .ann { color: #cc0000; font-weight: bold; }
 
   .btn-row { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
@@ -393,7 +394,7 @@
     <textarea id="pdn-input"
               spellcheck="false"
               placeholder='[Event "Partita amichevole"]&#10;[White "Rossi"]&#10;[Black "Neri"]&#10;[Result "1-0"]&#10;&#10;1. 11-15 22-18 2. 15x22 {annotazione} 25x18 ...'></textarea>
-    <div id="pdn-display" style="display:none"></div>
+    <div id="pdn-display" style="display:none" contenteditable="true" inputmode="none" spellcheck="false" autocapitalize="off" autocorrect="off" aria-readonly="true"></div>
     <div class="btn-row" style="margin-top:8px">
       <button class="btn-primary" tabindex="-1" onclick="loadPDN()">&#x25B6; Carica partita</button>
       <button class="btn-secondary" tabindex="-1" onclick="askReset()">&#x21BA; Azzera</button>
@@ -1576,6 +1577,7 @@ function wireNavBtn(id, action) {
 // tasti freccia
 document.addEventListener('keydown', e => {
   if (!allMoves.length) return;
+  if (e.target && e.target.id === 'pdn-display') return;   // dentro il testo PDN le frecce muovono il cursore
   if (e.key === 'ArrowRight' || e.key === 'ArrowDown')  { stepBy(1);  e.preventDefault(); }
   if (e.key === 'ArrowLeft'  || e.key === 'ArrowUp')    { stepBy(-1); e.preventDefault(); }
   if (e.key === 'Home') { goTo(0);               e.preventDefault(); }
@@ -1653,6 +1655,13 @@ function showErr(msg) {
 function getPDNText() {
   return document.getElementById('pdn-input').value || '';
 }
+
+// Il riquadro del testo e' un'area "modificabile" ma resa di sola lettura: cosi' "Seleziona tutto" (anche da telefono)
+// seleziona solo il testo contenuto nel riquadro e non il resto della pagina.
+(function(){
+  const d = document.getElementById('pdn-display');
+  ['beforeinput','drop','cut','paste'].forEach(ev => d.addEventListener(ev, e => e.preventDefault()));
+})();
 
 // Mostra il testo PDN nel div di lettura con annotazioni in rosso
 function showPDNDisplay(text) {
