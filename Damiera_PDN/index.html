@@ -124,6 +124,7 @@
 
   /* ── PDN box ── */
   #pdn-box {
+    display:block; resize:vertical; min-height:80px;
     width:100%;
     height:120px;
     overflow-y:auto;
@@ -134,6 +135,8 @@
     line-height:1.7; white-space:pre-wrap; word-break:break-word;
   }
 
+  #pdn-err { font-size:.85rem; font-weight:bold; color:#a02020; margin-top:6px; display:none; }
+  #pdn-hint { font-size:.75rem; color:var(--muted); margin-top:6px; line-height:1.35; }
   #copy-msg { font-size:.8rem; color:#2a7a2a; font-weight:bold; display:none; margin-top:3px; }
 
   /* ── overlays ── */
@@ -230,11 +233,14 @@
 
       <div class="card">
         <h3>Testo PDN della partita</h3>
-        <div id="pdn-box"></div>
+        <textarea id="pdn-box" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
           <button class="btn-primary" tabindex="-1" onclick="copyPDN()">📋 Copia PDN</button>
+          <button class="btn-big" id="btn-setpos" tabindex="-1" style="padding:10px 14px;font-size:1rem">📥 Inserisci posizione</button>
           <span id="copy-msg">✓ Copiato!</span>
         </div>
+        <div id="pdn-err"></div>
+        <div id="pdn-hint">Per giocare da una partita o da una posizione: incolla qui il testo PDN (o una posizione FEN) e premi «Inserisci posizione».</div>
       </div>
     </div>
   </div>
@@ -255,6 +261,18 @@
     <div class="overlay-btns">
       <button class="btn-primary" id="overlay-new-btn" tabindex="-1">↺ Nuova partita</button>
       <button class="btn-big" tabindex="-1" onclick="closeOverlay()">✕ Chiudi</button>
+    </div>
+  </div>
+</div>
+
+<!-- Overlay conferma inserimento posizione -->
+<div id="overlay-setpos" class="overlay-bg">
+  <div class="overlay-box">
+    <div class="overlay-title">Inserire la posizione?</div>
+    <div class="overlay-sub" id="setpos-sub"></div>
+    <div class="overlay-btns">
+      <button class="btn-primary" tabindex="-1" onclick="confirmSetPos()">✓ Sì, inserisci</button>
+      <button class="btn-big" tabindex="-1" onclick="closeSetPos()">✕ Annulla</button>
     </div>
   </div>
 </div>
@@ -312,6 +330,7 @@ let halfMoves=[];
 let lastFrom=null, lastTo=null;
 let gameOver=false;
 let partialPath=[];   // caselle già toccate durante una presa multipla ambigua
+let startSetup=null;  // posizione di partenza non standard (inserita da PDN/FEN): {board,turn}; null = posizione iniziale
 
 // ── Stato computer ──
 let aiMode=false, humanColor='white', aiLevel=2;
@@ -468,7 +487,8 @@ function buildPDNText(){
   const time=`${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const engName=`Claude Dama (${AI_LEVEL_NAMES[aiLevel]})`;
   const names=aiMode?`[White "${humanColor==='white'?'Giocatore':engName}"]\n[Black "${humanColor==='black'?'Giocatore':engName}"]\n`:'';
-  let s=`[Event "Claude Dama"]\n[Date "${date} - ${time}"]\n${names}[Result "*"]\n\n`;
+  const setupTags=startSetup?`[SetUp "1"]\n[FEN "${boardToFEN(startSetup.board,startSetup.turn)}"]\n`:'';
+  let s=`[Event "Claude Dama"]\n[Date "${date} - ${time}"]\n${names}${setupTags}[Result "*"]\n\n`;
   let line='';
   for(let i=0;i<halfMoves.length;i++){
     let token='';
@@ -482,11 +502,19 @@ function buildPDNText(){
   return s;
 }
 
-function updatePDN(){
+// La casella del PDN e' modificabile (si puo' incollare una partita): finche' l'utente ci sta scrivendo
+// il testo non viene riscritto dal programma.
+let pdnDirty=false;
+function setPdnBox(text){
   const box=document.getElementById('pdn-box');
-  box.textContent=buildPDNText();
+  box.value=text; pdnDirty=false;
   // scorre in fondo dentro il box (le ultime mosse sempre visibili)
   box.scrollTop=box.scrollHeight;
+}
+function updatePDN(){
+  const box=document.getElementById('pdn-box');
+  if(pdnDirty&&document.activeElement===box) return;
+  setPdnBox(buildPDNText());
 }
 
 function copyPDN(){
@@ -838,7 +866,7 @@ function checkEndGame(){
 function showOverlay(title,sub,result){
   gameOver=true;
   const pdnFinal=buildPDNText().replace('[Result "*"]',`[Result "${result}"]`).replace(/\*$/,result);
-  document.getElementById('pdn-box').textContent=pdnFinal;
+  setPdnBox(pdnFinal);
   document.getElementById('turn-text').textContent='Fine';
   document.getElementById('overlay-title').textContent=title;
   document.getElementById('overlay-sub').textContent=sub;
@@ -860,6 +888,134 @@ function updateStatus(){
   board.forEach(p=>{if(!p)return;if(p.color==='white'){w++;if(p.king)wk++;}else{b++;if(p.king)bk++;}});
   document.getElementById('cnt-white').textContent=`${w} ♛${wk}`;
   document.getElementById('cnt-black').textContent=`${b} ♛${bk}`;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  Inserimento di una partita o di una posizione incollata (PDN / FEN)
+//  Si incolla il testo nella casella "Testo PDN della partita" e si preme "Inserisci posizione":
+//  il programma rigioca le mosse (controllandone la legalita') e si continua a giocare da li'.
+// ═══════════════════════════════════════════════════════════════════
+let pendingSetPos=null;
+
+function showPdnErr(msg){
+  const el=document.getElementById('pdn-err');
+  if(!el) return;
+  el.textContent=msg||''; el.style.display=msg?'block':'none';
+}
+
+// FEN di una posizione, p. es. "W:W21,22,K30:B1,2,3" (prima lettera = chi muove; K = dama)
+function boardToFEN(b,t){
+  const w=[], k=[];
+  for(let sq=1;sq<=32;sq++){
+    const {r,c}=sqToRC(sq); const p=b[r*N+c]; if(!p) continue;
+    (p.color==='white'?w:k).push((p.king?'K':'')+sq);
+  }
+  return (t==='white'?'W':'B')+':W'+w.join(',')+':B'+k.join(',');
+}
+
+function parseFENText(str){
+  const s=String(str).trim().replace(/[.\s]+$/,'');
+  const parts=s.split(':').map(x=>x.trim()).filter(x=>x.length);
+  if(parts.length<2) throw new Error('Posizione FEN non valida.');
+  const side=parts[0].toUpperCase();
+  if(side!=='W'&&side!=='B') throw new Error('FEN: non si capisce a chi tocca muovere.');
+  const b=new Array(64).fill(null); let n=0;
+  for(const p of parts.slice(1)){
+    const col=p[0].toUpperCase();
+    if(col!=='W'&&col!=='B') throw new Error('FEN: elenco dei pezzi non riconosciuto.');
+    const color=col==='W'?'white':'black';
+    for(const tok of p.slice(1).split(/[,\s]+/).filter(Boolean)){
+      let t=tok, king=false;
+      if(/^K/i.test(t)){ king=true; t=t.slice(1); }
+      const rg=t.match(/^(\d+)-(\d+)$/);
+      const list=[];
+      if(rg){ for(let q=+rg[1];q<=+rg[2];q++) list.push(q); }
+      else if(/^\d+$/.test(t)) list.push(+t);
+      else throw new Error('FEN: casella non riconosciuta «'+tok+'».');
+      for(const sq of list){
+        if(sq<1||sq>32) throw new Error('FEN: la casella '+sq+' non esiste (sono da 1 a 32).');
+        const {r,c}=sqToRC(sq);
+        if(b[r*N+c]) throw new Error('FEN: la casella '+sq+' è occupata due volte.');
+        if(!king&&((color==='white'&&sq<=4)||(color==='black'&&sq>=29))) throw new Error('FEN: una pedina non può stare sull\'ultima traversa (casella '+sq+').');
+        b[r*N+c]={color,king}; n++;
+      }
+    }
+  }
+  if(n===0) throw new Error('FEN: non ci sono pezzi.');
+  return {board:b, turn:side==='W'?'white':'black'};
+}
+
+// Legge il testo incollato: restituisce {setup, moves}
+//   setup = posizione di partenza da FEN (oppure null: posizione iniziale), moves = mosse PDN (testo)
+function parsePasted(text){
+  text=String(text||'').replace(/\r/g,'');
+  const tags={}; let m; const tagRe=/\[(\w+)\s+"([^"]*)"\]/g;
+  while((m=tagRe.exec(text))!==null) tags[m[1]]=m[2];
+  let body=text.replace(/\[[^\]]*\]/g,' ');
+  let fenStr=tags.FEN||null;
+  if(!fenStr){
+    const fm=body.match(/\b[WB]\s*:\s*[WB]\s*K?\d[^\n"'\]{}]*/i);
+    if(fm){ fenStr=fm[0]; body=body.replace(fm[0],' '); }
+  }
+  const setup=fenStr?parseFENText(fenStr):null;
+  body=body.replace(/\{[^}]*\}/g,' ').replace(/;[^\n]*/g,' ').replace(/\([^)]*\)/g,' ')
+           .replace(/(^|\s)(1-0|0-1|1\/2-1\/2|\*)(?=\s|$)/g,' ');
+  const moves=body.match(/\d+(?:[x-]\d+)+/g)||[];
+  if(!setup&&!moves.length) throw new Error('Nel testo non ho trovato né mosse PDN né una posizione FEN.');
+  return {setup,moves};
+}
+
+// Rigioca le mosse dalla posizione di partenza controllando che siano legali
+function replayPasted(pp){
+  let b=pp.setup?cloneBoard(pp.setup.board):makeInitBoard();
+  let t=pp.setup?pp.setup.turn:'white';
+  const hist=[], hm=[]; let lf=null, lt=null;
+  for(let i=0;i<pp.moves.length;i++){
+    const tok=pp.moves[i], sq=tok.split(/[x-]/).map(Number);
+    const legal=getAllLegalMoves(b,t).moves;
+    let c=legal.filter(mv=>mv.sqs[0]===sq[0]&&mv.sqs[mv.sqs.length-1]===sq[sq.length-1]);
+    if(c.length>1&&sq.length>2){
+      const e=c.filter(mv=>mv.sqs.length===sq.length&&mv.sqs.every((x,j)=>x===sq[j]));
+      if(e.length) c=e; else { const f=c.filter(mv=>sq.every(x=>mv.sqs.includes(x))); if(f.length) c=f; }
+    }
+    if(!c.length) throw new Error('La mossa n. '+(i+1)+' («'+tok+'», tocca al '+(t==='white'?'Bianco':'Nero')+') non è consentita in quella posizione.');
+    const mv=c[0];
+    hist.push({board:cloneBoard(b),turn:t,halfMoves:[...hm],lastFrom:lf,lastTo:lt,gameOver:false});
+    hm.push(moveToPDN(mv));
+    b=applyMoveObj(b,mv); lf=mv.sqs[0]; lt=mv.sqs[mv.sqs.length-1];
+    t=t==='white'?'black':'white';
+  }
+  return {setup:pp.setup,board:b,turn:t,history:hist,halfMoves:hm,lastFrom:lf,lastTo:lt};
+}
+
+function insertPositionAction(){
+  showPdnErr('');
+  try{
+    const pp=parsePasted(document.getElementById('pdn-box').value);
+    pendingSetPos=replayPasted(pp);
+  }catch(e){ pendingSetPos=null; showPdnErr(e.message||String(e)); return; }
+  const r=pendingSetPos, n=r.halfMoves.length;
+  const sub=(n?'Posizione dopo '+n+(n===1?' mossa':' mosse'):'Posizione da FEN')+', tocca ai '+(r.turn==='white'?'Bianchi':'Neri')+'. La partita in corso andrà persa.';
+  document.getElementById('setpos-sub').textContent=sub;
+  document.getElementById('overlay-setpos').classList.add('show');
+}
+function closeSetPos(){ document.getElementById('overlay-setpos').classList.remove('show'); pendingSetPos=null; }
+function confirmSetPos(){
+  document.getElementById('overlay-setpos').classList.remove('show');
+  const r=pendingSetPos; pendingSetPos=null;
+  if(!r) return;
+  closeOverlay();
+  cancelAI(); hintMove=null; setAiMsg(''); showPdnErr('');
+  aiMode=false; humanColor='white'; aiLevel=2; applySettingsUI();   // come "Nuova partita": 2 giocatori
+  evalOn=true; try{ localStorage.removeItem('dg_eval'); }catch(e){} updateEvalUI();   // e valutazione visibile
+  startSetup=r.setup?{board:cloneBoard(r.setup.board),turn:r.setup.turn}:null;
+  board=r.board; turn=r.turn; history=r.history; halfMoves=r.halfMoves;
+  lastFrom=r.lastFrom; lastTo=r.lastTo; gameOver=false; selected=null; partialPath=[];
+  computeLegal(); updatePDN(); updateStatus(); drawAll();
+  saveSession();
+  checkEndGame();
+  maybeAIMove();
+  scheduleEval();
 }
 
 // ── Undo ───────────────────────────────────────────────────────────
@@ -901,9 +1057,9 @@ function confirmNewGame(){
   aiMode=false; humanColor='white'; aiLevel=2; applySettingsUI();   // dopo "Nuova partita": 2 giocatori
   evalOn=true; try{ localStorage.removeItem('dg_eval'); }catch(e){} updateEvalUI();   // e valutazione visibile
   board=makeInitBoard(); turn='white'; selected=null; partialPath=[];
-  history=[]; halfMoves=[]; lastFrom=null; lastTo=null; gameOver=false;
+  history=[]; halfMoves=[]; lastFrom=null; lastTo=null; gameOver=false; startSetup=null; showPdnErr('');
   computeLegal(); updatePDN(); updateStatus(); drawAll();
-  try { localStorage.removeItem('dg_board'); localStorage.removeItem('dg_aiMode'); localStorage.removeItem('dg_human'); localStorage.removeItem('dg_level'); } catch(e) {}
+  try { localStorage.removeItem('dg_setup'); localStorage.removeItem('dg_board'); localStorage.removeItem('dg_aiMode'); localStorage.removeItem('dg_human'); localStorage.removeItem('dg_level'); } catch(e) {}
   maybeAIMove();
   scheduleEval();
 }
@@ -921,6 +1077,7 @@ function saveSession(){
     localStorage.setItem('dg_aiMode', aiMode?'1':'0');
     localStorage.setItem('dg_human', humanColor);
     localStorage.setItem('dg_level', String(aiLevel));
+    if(startSetup) localStorage.setItem('dg_setup', boardToFEN(startSetup.board,startSetup.turn)); else localStorage.removeItem('dg_setup');
   } catch(e) {}
 }
 
@@ -936,8 +1093,11 @@ function restoreSession(){
 
     // Ricostruisce la history ripercorrendo tutte le mosse dalla posizione iniziale
     // così il pulsante Annulla funziona correttamente
-    board = makeInitBoard();
-    turn = 'white';
+    let ss=null;
+    try{ const f=localStorage.getItem('dg_setup'); if(f) ss=parseFENText(f); }catch(e){ ss=null; }
+    startSetup=ss;
+    board = ss?cloneBoard(ss.board):makeInitBoard();
+    turn = ss?ss.turn:'white';
     halfMoves = [];
     lastFrom = null;
     lastTo = null;
@@ -1804,7 +1964,7 @@ function runAI(level,purpose){
 
   const bk=bookMoves();
   if(bk.length===1){
-    conclude(++aiToken,bk[0].mv,'libro delle aperture (unica mossa di teoria)');
+    conclude(++aiToken,bk[0].mv,'libro delle aperture (unica mossa del libro)');
     return;
   }
   if(bk.length>1){
@@ -1825,7 +1985,8 @@ function runAI(level,purpose){
           let x=Math.random()*tot, k=0;
           while(k<near.length-1&&x>=ws[k]){ x-=ws[k]; k++; }
           mv=near[k].mv;
-          info='libro delle aperture ('+bk.length+' mosse di teoria, scelta con analisi a profondità '+res.depth+')';
+          const altre=entries.filter(e=>e.mv!==mv).map(e=>moveToPDN(e.mv));
+          info='libro delle aperture ('+(altre.length?'altre mosse del libro: '+altre.join(', '):'unica mossa del libro')+')';
         }
       }
       if(mv) conclude(id,mv,info); else normalSearch();
@@ -2022,6 +2183,8 @@ function init(){
   wireBtn('btn-new',  askNewGame);
   wireBtn('overlay-new-btn', askNewGame);
   wireBtn('btn-hint', hintAction);
+  wireBtn('btn-setpos', insertPositionAction);
+  document.getElementById('pdn-box').addEventListener('input',()=>{ pdnDirty=true; });
   wireBtn('mode-pvp', ()=>setMode('pvp'));
   wireBtn('mode-ai',  ()=>setMode('ai'));
   wireBtn('hum-white', ()=>setHuman('white'));
