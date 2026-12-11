@@ -112,6 +112,7 @@
   .action-btns .btn-big { padding:12px 10px; font-size:1rem; }
   a.btn-big { display:block; text-align:center; text-decoration:none; border:1px solid var(--border); border-radius:6px; }
   #ai-msg { font-size:.9rem; font-weight:bold; color:var(--accent2); min-height:1.3em; margin-top:10px; }
+  #ai-msg .bk-excl { font-weight:normal; color:var(--muted); }   /* mosse del libro escluse (non giocabili in questa posizione) */
 
   /* ── scelta avversario ── */
   .seg { display:flex; gap:6px; flex-wrap:wrap; }
@@ -1757,6 +1758,11 @@ function setAiMsg(t){
   const el=document.getElementById('ai-msg');
   if(el) el.textContent=t||'';
 }
+// come setAiMsg, ma il testo puo' contenere marcatori HTML (usato per l'elenco delle mosse del libro)
+function setAiMsgHTML(h){
+  const el=document.getElementById('ai-msg');
+  if(el) el.innerHTML=h||'';
+}
 
 // ── Database dei finali (facoltativo: file libro-finali.js) ──
 // Se presente viene decompresso una sola volta e passato al motore (worker o motore nella pagina).
@@ -1934,7 +1940,8 @@ function runAI(level,purpose){
   const stamp=halfMoves.length;
 
   // conclude: esegue o mostra la mossa scelta
-  function conclude(id,mv,info){
+  // infoHtml: se true, info contiene marcatori HTML (mosse del libro giocabili/escluse)
+  function conclude(id,mv,info,infoHtml){
     const finish=()=>{
       if(id!==aiToken) return;            // annullata (annulla mossa, nuova partita, cambio impostazioni)
       aiThinking=false;
@@ -1943,12 +1950,14 @@ function runAI(level,purpose){
       if(!mv){ updateStatus(); return; }
       if(purpose==='hint'){
         hintMove=mv.sqs.slice();
-        setAiMsg('Suggerimento: '+moveToPDN(mv)+' · '+info);
+        if(infoHtml) setAiMsgHTML('Suggerimento: '+moveToPDN(mv)+' · '+info);
+        else setAiMsg('Suggerimento: '+moveToPDN(mv)+' · '+info);
         updateStatus(); drawAll(); scheduleEval();
       } else {
         setAiMsg('');
         executeMove(mv);
-        setAiMsg('Computer: '+moveToPDN(mv)+' · '+info);
+        if(infoHtml) setAiMsgHTML('Computer: '+moveToPDN(mv)+' · '+info);
+        else setAiMsg('Computer: '+moveToPDN(mv)+' · '+info);
       }
     };
     const wait=Math.max(0,400-(Date.now()-t0));   // pausa minima per vedere la mossa
@@ -1970,7 +1979,7 @@ function runAI(level,purpose){
   if(bk.length>1){
     const only=bk.map(b=>[b.mv.sqs[0]-1,b.mv.sqs[b.mv.sqs.length-1]-1]);
     const id=askEngine(level,res=>{
-      let mv=null, info='';
+      let mv=null, info='', infoHtml=false;
       if(res&&res.ranked&&res.ranked.length){
         // le mosse di teoria vengono valutate dal motore; tra quelle equivalenti (entro 0,12 pedine
         // dalla migliore) si preferisce la più analizzata nel libro, con un po' di varietà
@@ -1985,11 +1994,19 @@ function runAI(level,purpose){
           let x=Math.random()*tot, k=0;
           while(k<near.length-1&&x>=ws[k]){ x-=ws[k]; k++; }
           mv=near[k].mv;
-          const altre=entries.filter(e=>e.mv!==mv).map(e=>moveToPDN(e.mv));
+          // altre mosse del libro in ordine di peso (dalla piu' probabile alla meno probabile); a parita' di peso, per valutazione del motore
+          // altre mosse del libro: prima le giocabili (entro 0,12 pedine dalla migliore, in ordine di peso = di probabilita'),
+          // in neretto; poi le escluse in questa posizione (in ordine di peso), in carattere normale e piu' chiaro.
+          // A parita' di peso, prima quella valutata meglio dal motore.
+          const byW=(a,b)=>(b.w-a.w)||(b.score-a.score);
+          const giocabili=near.filter(e=>e.mv!==mv).sort(byW).map(e=>moveToPDN(e.mv));
+          const escluse=entries.filter(e=>!near.includes(e)).sort(byW).map(e=>'<span class="bk-excl">'+moveToPDN(e.mv)+'</span>');
+          const altre=giocabili.concat(escluse);
           info='libro delle aperture ('+(altre.length?'altre mosse del libro: '+altre.join(', '):'unica mossa del libro')+')';
+          infoHtml=true;
         }
       }
-      if(mv) conclude(id,mv,info); else normalSearch();
+      if(mv) conclude(id,mv,info,infoHtml); else normalSearch();
     },{rank:true,only,timeMs:level>=2?4000:1500});
     return;
   }
