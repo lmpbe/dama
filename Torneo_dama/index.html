@@ -159,6 +159,11 @@
 //  Classifica: punti (2 vittoria, 1 patta, 0 sconfitta); spareggi:
 //    scontro diretto (solo fra 2), vittorie, somma punti avversari, pari merito.
 //    Quando un criterio divide un gruppo, ogni sottogruppo riparte dal primo.
+//  Colori: in ogni partita il primo nome gioca con il Bianco. Nei parziali e' il
+//    giocatore scelto per primo dal sistema di abbinamento (punteggio uguale o
+//    piu' alto); nei completi i colori sono fissati nel calendario in modo che
+//    ognuno giochi lo stesso numero di volte con il Bianco e con il Nero (con
+//    giocatori pari: differenza 1, decisa dal sorteggio), alternandoli.
 //  Il torneo e' salvato nel browser (localStorage) a ogni modifica.
 // ═══════════════════════════════════════════════════════════════════
 
@@ -356,6 +361,46 @@ function berger(ids){
   return rounds;
 }
 
+// Colori nel girone all'italiana: in ogni coppia [a,b] il primo gioca con il Bianco.
+// Obiettivo: ognuno gioca lo stesso numero di volte con il Bianco e con il Nero (con un numero pari di giocatori,
+// che giocano un numero dispari di partite, la differenza e' 1 e il sorteggio decide chi ha il Bianco in piu');
+// in piu' si cercano colori alternati, evitando lo stesso colore tre volte di fila.
+// Si fanno molti tentativi casuali e si tiene il calendario migliore.
+function colorSchedule(rounds){
+  let best=null, bestScore=Infinity;
+  for(let att=0;att<3000&&bestScore>0;att++){
+    const diff=new Map(), last=new Map(), run=new Map();
+    let streak=0;
+    const out=rounds.map(pairs=>shuffle(pairs.slice()).map(([a,b])=>{
+      if(a===null||b===null) return [a,b];
+      const da=diff.get(a)||0, db=diff.get(b)||0;
+      let w;                                              // chi prende il Bianco
+      if(da!==db) w=da<db?a:b;                            // chi ha avuto meno Bianchi
+      else{
+        const la=last.get(a), lb=last.get(b);
+        if(la!==lb) w=la==='N'?a:(lb==='N'?b:(la==='B'?b:a));   // alterna rispetto al turno prima
+        else w=Math.random()<.5?a:b;
+      }
+      const n=w===a?b:a;
+      [[w,'B',1],[n,'N',-1]].forEach(([p,c,v])=>{
+        diff.set(p,(diff.get(p)||0)+v);
+        const r=last.get(p)===c?(run.get(p)||1)+1:1;
+        run.set(p,r); last.set(p,c); if(r>=3) streak++;
+      });
+      return [w,n];
+    }));
+    // ordine originale delle coppie nel turno, con i colori scelti
+    const fixed=rounds.map((pairs,ri)=>pairs.map(([a,b])=>out[ri].find(q=>(q[0]===a&&q[1]===b)||(q[0]===b&&q[1]===a))));
+    let unbal=0;
+    diff.forEach(v=>{ unbal+=Math.max(0,Math.abs(v)-1); });
+    const players=[...diff.keys()].length, odd=rounds.every(p=>p.some(q=>q[0]===null||q[1]===null));
+    if(odd) diff.forEach(v=>{ if(v!==0) unbal++; });     // giocatori dispari: pareggio esatto
+    const score=unbal*1000+streak;
+    if(score<bestScore){ bestScore=score; best=fixed; }
+  }
+  return best;
+}
+
 function roundComplete(g,r){
   const games=[], byes=[];
   for(const [a,b] of g.schedule[r]){
@@ -433,7 +478,7 @@ function startTournament(){
   if(g.mode==='complete'){
     const ids=shuffle(g.players.map((_,i)=>i));
     if(ids.length%2===1) ids.push(null);
-    g.schedule=berger(ids);
+    g.schedule=colorSchedule(berger(ids));
   }
   newRound();
   g.phase='round';
@@ -705,7 +750,7 @@ function renderRound(m){
     const fo=(x.forfeit!=null?`<div class="fo">Ritiro di ${esc(pname(x.forfeit))} durante la partita: persa per abbandono</div>`:'')+
              (afterNote(g,x)?`<div class="fo">${esc(afterNote(g,x))}</div>`:'');
     return `<div class="game" id="game-${i}">
-      <div class="gnames"><span class="gnum">${i+1}.</span>${esc(pname(x.a))} – ${esc(pname(x.b))}</div>
+      <div class="gnames"><span class="gnum">${i+1}.</span>⚪ ${esc(pname(x.a))} – ⚫ ${esc(pname(x.b))}</div>
       <div class="seg">${['2-0','1-1','0-2'].map(r=>`<button data-g="${i}" data-r="${r}" class="${x.res===r?'on':''}"${x.forfeit!=null?' disabled':''}>${r}</button>`).join('')}</div>${fo}</div>`;
   }).join('');
   const bh=rd.byes.map(y=>`<div class="bye">💤 ${esc(pname(y.p))} — ${y.why==='riposo'?'riposa':'senza avversario (ritirato)'}: 1 punto</div>`).join('');
@@ -713,7 +758,7 @@ function renderRound(m){
   <div class="card">
     <div class="rtitle">Turno ${k} di ${g.nTurns}</div>
     ${last?'<div class="last">⚠ ULTIMO TURNO DI GIOCO</div>':''}
-    <div class="note" style="text-align:center">2-0 vince il primo nome · 1-1 patta · 0-2 vince il secondo nome</div>
+    <div class="note" style="text-align:center">⚪ Bianco – ⚫ Nero · 2-0 vince il Bianco · 1-1 patta · 0-2 vince il Nero</div>
   </div>
   <div class="card"><h3>Partite da disputare</h3>${gh||'<div class="empty">Nessuna partita in questo turno</div>'}${bh}</div>
   <div class="card">
@@ -813,7 +858,7 @@ function doWithdraw(i,game,during){
 function roundsHtml(g){
   const nm=i=>esc(g.players[i].name);
   return g.rounds.filter(r=>r.done).map((rd,k)=>`<div class="rd"><div class="rdt">Turno ${k+1}</div>`+
-    rd.games.map(x=>`<div class="rg"><span>${nm(x.a)} – ${nm(x.b)}${x.forfeit!=null?` <span class="wd" style="color:#b00020">(ritiro di ${nm(x.forfeit)} durante la partita)</span>`:''}${afterNote(g,x)?` <span class="wd" style="color:#b00020">(${esc(afterNote(g,x))})</span>`:''}</span><b>${x.res}</b></div>`).join('')+
+    rd.games.map(x=>`<div class="rg"><span>⚪ ${nm(x.a)} – ⚫ ${nm(x.b)}${x.forfeit!=null?` <span class="wd" style="color:#b00020">(ritiro di ${nm(x.forfeit)} durante la partita)</span>`:''}${afterNote(g,x)?` <span class="wd" style="color:#b00020">(${esc(afterNote(g,x))})</span>`:''}</span><b>${x.res}</b></div>`).join('')+
     rd.byes.map(y=>`<div class="rg"><span>💤 ${nm(y.p)} — ${y.why==='riposo'?'riposo':'senza avversario (ritirato)'}</span><b>1 pt</b></div>`).join('')+
     `</div>`).join('');
 }
@@ -829,7 +874,7 @@ function renderFinal(m){
     <div class="tinfo"><b>${esc(S.name)}</b> · ${esc(S.date)}<br>${infoLine(g)}</div>
     ${rankingTable(g)}
   </div>
-  <div class="card"><h3>Partite disputate</h3>${roundsHtml(g)}</div>
+  <div class="card"><h3>Partite disputate · ⚪ Bianco – ⚫ Nero</h3>${roundsHtml(g)}</div>
   <div class="card">
     <div class="btns" style="margin-top:0">
       <button class="btn-primary" id="b-share">📤 Condividi${multi()?' classifica del '+gLabel():''} (WhatsApp, mail…)</button>
@@ -864,7 +909,7 @@ function buildText(idx){
     L.push(multi()?`PARTITE DISPUTATE - GRUPPO ${k+1}`:'PARTITE DISPUTATE');
     g.rounds.filter(r=>r.done).forEach((rd,t)=>{
       L.push('');
-      L.push('Turno '+(t+1));
+      L.push('Turno '+(t+1)+' (Bianco - Nero)');
       rd.games.forEach(x=>L.push(`  ${nm(x.a)} - ${nm(x.b)}   ${x.res}${x.forfeit!=null?'  (ritiro di '+nm(x.forfeit)+' durante la partita)':''}${afterNote(g,x)?'  ('+afterNote(g,x)+')':''}`));
       rd.byes.forEach(y=>L.push(`  ${y.why==='riposo'?'Riposa':'Senza avversario (ritirato)'}: ${nm(y.p)} (1 punto)`));
     });
@@ -1029,7 +1074,7 @@ function makePDF(idx){
     d.ensure(14+20+17*3);
     d.text(M,d.y-12,'Partite disputate'+(multi()?' – Gruppo '+(k+1):''),{size:12.5,bold:true}); d.y-=22;
     const nw=(W-26-48-136)/2;
-    const pc=[{t:'N.',w:26,a:'c'},{t:'Primo giocatore',w:nw},{t:'Secondo giocatore',w:nw},{t:'Risultato',w:48,a:'c'},{t:'Note',w:136}];
+    const pc=[{t:'N.',w:26,a:'c'},{t:'Bianco',w:nw},{t:'Nero',w:nw},{t:'Risultato',w:48,a:'c'},{t:'Note',w:136}];
     g.rounds.filter(r=>r.done).forEach((rd,t)=>{
       const rows=rd.games.map((x,i)=>{
         let note='';
@@ -1106,6 +1151,9 @@ document.addEventListener('pointerdown',()=>keepAwakeStart());
 // ── Avvio: se c'e' un torneo salvato riparte da li' ───────────────
 function init(){
   if(!load()) S=newState();
+  // a ogni apertura nessun numero di turni e' preselezionato (pagina iniziale e impostazioni dei gruppi non ancora confermate)
+  if(S.draft) S.draft.turns=null;
+  (S.groups||[]).forEach(g=>{ if(g.phase==='setup'&&g.draft) g.draft.turns=null; });
   render(true);
 }
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init);
