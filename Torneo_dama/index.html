@@ -150,8 +150,9 @@
 //    dei giocatori sorteggiato. Turni dispari; giocatori = turni o turni+1.
 //    Chi resta senza avversario (riposo o avversario ritirato) prende 1 punto.
 //  Abbinamenti PARZIALI: 1° turno casuale, poi dall'alto della classifica
-//    ciascuno incontra il primo giocatore con punteggio uguale o inferiore
-//    che non ha ancora incontrato (a parita' di punti: sorteggio). La regola
+//    (punti, poi gli stessi spareggi della classifica; sorteggio solo fra chi
+//    resta pari) ciascuno incontra il primo giocatore che lo segue in
+//    classifica e che non ha ancora incontrato. La regola
 //    "mai due volte lo stesso avversario" prevale: se serve si torna indietro
 //    e si prova l'avversario successivo. Giocatori da 2·turni−1 a 2^turni.
 //    Con giocatori dispari riposa (1 punto) l'ultimo in classifica che non
@@ -160,8 +161,8 @@
 //    scontro diretto (solo fra 2), vittorie, somma punti avversari, pari merito.
 //    Quando un criterio divide un gruppo, ogni sottogruppo riparte dal primo.
 //  Colori: in ogni partita il primo nome gioca con il Bianco. Nei parziali e' il
-//    giocatore scelto per primo dal sistema di abbinamento (punteggio uguale o
-//    piu' alto); nei completi i colori sono fissati nel calendario in modo che
+//    giocatore scelto per primo dal sistema di abbinamento (quello che precede
+//    l'altro in classifica); nei completi i colori sono fissati nel calendario in modo che
 //    ognuno giochi lo stesso numero di volte con il Bianco e con il Nero (con
 //    giocatori pari: differenza 1, decisa dal sorteggio), alternandoli.
 //  Il torneo e' salvato nel browser (localStorage) a ogni modifica.
@@ -444,17 +445,18 @@ function roundPartial(g){
     for(const x of rd.games){ met[x.a].add(x.b); met[x.b].add(x.a); }
     for(const y of rd.byes) rested.add(y.p);
   }
+  // ordine della classifica completa: punti, poi spareggi (incontro diretto fra 2, vittorie, somma punti avversari);
+  // sorteggio solo fra i giocatori ancora pari dopo tutti gli spareggi
+  const order=[];
+  tiers.forEach(t=>order.push(...shuffle(t.filter(i=>actSet.has(i)))));
   let byeC=[null];
   if(act.length%2===1){
-    // dal fondo della classifica completa (sorteggio fra i pari merito), solo chi non ha mai riposato
-    const order=[];
-    tiers.forEach(t=>order.push(...shuffle(t.filter(i=>actSet.has(i)))));
-    byeC=order.reverse().filter(i=>!rested.has(i));
+    // riposa l'ultimo della classifica fra quelli che non hanno mai riposato
+    byeC=order.slice().reverse().filter(i=>!rested.has(i));
     if(!byeC.length) return null;
   }
   for(const bye of byeC){
-    const pool=shuffle(act.filter(i=>i!==bye));
-    pool.sort((x,y)=>s[y].pts-s[x].pts);       // punteggio decrescente, casuale a parita' di punti
+    const pool=order.filter(i=>i!==bye);          // dall'alto della classifica verso il basso
     const pr=pairDFS(pool,met);
     if(pr) return {
       games:pr.map(([a,b])=>({a,b,res:null,forfeit:null})),
